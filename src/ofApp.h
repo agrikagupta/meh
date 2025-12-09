@@ -32,6 +32,7 @@ public:
 	void togglePointsDisplay();
 	void toggleSelectTerrain();
 	void setCameraTarget();
+	void resetLander();
 	bool mouseIntersectPlane(ofVec3f planePoint, ofVec3f planeNorm, ofVec3f & point);
 	bool raySelectWithOctree(ofVec3f & pointRet);
 	glm::vec3 getMousePointOnPlane(glm::vec3 p, glm::vec3 n);
@@ -89,6 +90,15 @@ public:
 	bool bInCollision;
 	int collisionBoxCount;
 	ofVec3f getAverageNormalFromCollision();
+	
+	// Improved collision detection
+	ofVec3f landerVelocity;
+	ofVec3f lastLanderPosition;
+	float collisionForce;
+	float crashThreshold;
+	bool bCrashed;
+	void applyImpulseResponse();
+	float calculateCollisionForce();
 
 	// Feature 6: Timing Information
 	bool bTimingInfo;
@@ -99,6 +109,8 @@ public:
 	int glassMeshIndex = 0;
 	
 	float landerAltitude;
+	float smoothedAltitude;
+	float altitudeSmoothingFactor;
 	bool hasAltitudeHit;
 	float computeAltitude();
 	
