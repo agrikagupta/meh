@@ -31,6 +31,14 @@ void ofApp::setup() {
 	collisionBoxCount = 0;
 	lastValidPosition = ofVec3f(0, 0, 0);
 	collisionNormal = ofVec3f(0, 1, 0);
+	
+	// Initialize improved collision detection variables
+	landerVelocity = ofVec3f(0, 0, 0);
+	lastLanderPosition = ofVec3f(0, 0, 0);
+	collisionForce = 0.0f;
+	crashThreshold = 5.0f; // Excessive force threshold for crash
+	bCrashed = false;
+	
 	backgroundImage.load("images/sky.jpg");
 	bTimingInfo = false;
 	lastTreeBuildTime = 0;
@@ -117,7 +125,12 @@ void ofApp::update() {
 	
 	bTimingInfo = timingToggle;
 
-	if (bLanderLoaded) {
+	if (bLanderLoaded && !bCrashed) {
+		// Calculate velocity for collision force detection
+		ofVec3f currentPos = lander.getPosition();
+		landerVelocity = currentPos - lastLanderPosition;
+		lastLanderPosition = currentPos;
+		
 		ofVec3f min = lander.getSceneMin() + lander.getPosition();
 		ofVec3f max = lander.getSceneMax() + lander.getPosition();
 		Box bounds = Box(Vector3(min.x, min.y, min.z), Vector3(max.x, max.y, max.z));
@@ -132,10 +145,24 @@ void ofApp::update() {
 		octree.intersect(bounds, octree.root, currentColBoxes);
 		collisionBoxCount = currentColBoxes.size();
 
+		// Improved collision detection threshold
 		if (collisionBoxCount >= 10) {
 			if (!bInCollision) {
 				bInCollision = true;
 				collisionNormal = getAverageNormalFromCollision();
+				collisionForce = calculateCollisionForce();
+				
+				// Check for crash due to excessive force
+				if (collisionForce > crashThreshold) {
+					bCrashed = true;
+					cout << "CRASH! Excessive force: " << collisionForce << endl;
+					return;
+				}
+				
+				// Apply impulse response for realistic bounce
+				if (!bCollisionResolution) {
+					applyImpulseResponse();
+				}
 			}
 		} else {
 			if (!bCollisionResolution) {
@@ -174,37 +201,69 @@ float ofApp::computeAltitude() {
 	}
 
 	ofVec3f landerPos = lander.getPosition();
-	ofVec3f rayOrigin = landerPos + ofVec3f(0, 50, 0);
-	ofVec3f rayDir    = ofVec3f(0, -1, 0);
+	
+	// Use multiple rays from different points of the lander for better accuracy
+	vector<ofVec3f> rayOrigins;
+	rayOrigins.push_back(landerPos + ofVec3f(0, 50, 0));     // center
+	rayOrigins.push_back(landerPos + ofVec3f(0.5, 50, 0));   // front
+	rayOrigins.push_back(landerPos + ofVec3f(-0.5, 50, 0));  // back
+	rayOrigins.push_back(landerPos + ofVec3f(0, 50, 0.5));   // right
+	rayOrigins.push_back(landerPos + ofVec3f(0, 50, -0.5));  // left
+	
+	ofVec3f rayDir = ofVec3f(0, -1, 0);
+	
+	float minAltitude = std::numeric_limits<float>::infinity();
+	bool foundAnyHit = false;
+	ofVec3f closestGroundPoint;
 
-	Ray ray(
-		Vector3(rayOrigin.x, rayOrigin.y, rayOrigin.z),
-		Vector3(rayDir.x,    rayDir.y,    rayDir.z)
-	);
+	// Cast multiple rays and find the minimum altitude
+	for (const ofVec3f& origin : rayOrigins) {
+		Ray ray(
+			Vector3(origin.x, origin.y, origin.z),
+			Vector3(rayDir.x, rayDir.y, rayDir.z)
+		);
 
-	TreeNode hitNode;
-	bool hit = octree.intersect(ray, octree.root, hitNode);
+		TreeNode hitNode;
+		bool hit = octree.intersect(ray, octree.root, hitNode);
 
-	if (!hit || hitNode.points.size() == 0) {
+		if (hit && hitNode.points.size() > 0) {
+			// Find the highest terrain point in the intersected node
+			float maxY = -std::numeric_limits<float>::infinity();
+			ofVec3f localGroundPoint;
+
+			for (int idx : hitNode.points) {
+				ofVec3f v = octree.mesh.getVertex(idx);
+				// Only consider points that are reasonably close horizontally
+				float horizontalDist = sqrt(
+					pow(v.x - landerPos.x, 2) + pow(v.z - landerPos.z, 2)
+				);
+				
+				if (horizontalDist < 5.0f && v.y > maxY) {
+					maxY = v.y;
+					localGroundPoint = v;
+				}
+			}
+			
+			if (maxY > -std::numeric_limits<float>::infinity()) {
+				float landerBottomY = lander.getSceneMin().y + landerPos.y;
+				float localAltitude = landerBottomY - localGroundPoint.y;
+				
+				if (localAltitude < minAltitude) {
+					minAltitude = localAltitude;
+					closestGroundPoint = localGroundPoint;
+					foundAnyHit = true;
+				}
+			}
+		}
+	}
+	
+	if (!foundAnyHit) {
 		hasAltitudeHit = false;
 		return 0.0f;
 	}
 
-	float maxY = -std::numeric_limits<float>::infinity();
-	ofVec3f groundPoint;
-
-	for (int idx : hitNode.points) {
-		ofVec3f v = octree.mesh.getVertex(idx);
-		if (v.y > maxY) {
-			maxY = v.y;
-			groundPoint = v;
-		}
-	}
-	float landerBottomY = lander.getSceneMin().y + landerPos.y;
-	float altitude = landerBottomY - groundPoint.y;
-
 	hasAltitudeHit = true;
-	return altitude;
+	return minAltitude;
 }
 
 
@@ -351,14 +410,35 @@ void ofApp::draw() {
 	
 	if (activeCam) activeCam->end();
 	
+	// Display altitude and collision information
+	ofSetColor(255);
+	int yPos = 50;
+	
+	if (bCrashed) {
+		ofSetColor(ofColor::red);
+		ofDrawBitmapStringHighlight("*** CRASHED ***", 20, yPos);
+		yPos += 20;
+		ofDrawBitmapStringHighlight("Collision Force: " + ofToString(collisionForce, 2), 20, yPos);
+		yPos += 20;
+	} else if (bInCollision) {
+		ofSetColor(ofColor::yellow);
+		ofDrawBitmapStringHighlight("COLLISION DETECTED", 20, yPos);
+		yPos += 20;
+		ofSetColor(255);
+		ofDrawBitmapStringHighlight("Force: " + ofToString(collisionForce, 2), 20, yPos);
+		yPos += 20;
+		ofDrawBitmapStringHighlight("Collision Boxes: " + ofToString(collisionBoxCount), 20, yPos);
+		yPos += 20;
+	}
+	
 	ofSetColor(255);
 	if (hasAltitudeHit) {
-		ofDrawBitmapStringHighlight("Altitude: "
-									+ ofToString(landerAltitude, 2),
-									20, 50);
+		string altColor = landerAltitude < 2.0 ? "LOW" : "";
+		ofDrawBitmapStringHighlight("Altitude: " + ofToString(landerAltitude, 2) + " " + altColor,
+									20, yPos);
 	} else {
-		ofDrawBitmapStringHighlight("Altitude: N/A",
-									20, 50);
+		ofDrawBitmapStringHighlight("Altitude: N/A (Off terrain)",
+									20, yPos);
 	}
 
 }
@@ -764,6 +844,47 @@ ofVec3f ofApp::getAverageNormalFromCollision() {
 
 	return avgNormal;
 }
+
+// Calculate collision force based on velocity and collision normal
+float ofApp::calculateCollisionForce() {
+	if (landerVelocity.length() == 0) {
+		return 0.0f;
+	}
+	
+	// Project velocity onto collision normal to get impact component
+	float impactSpeed = abs(landerVelocity.dot(collisionNormal));
+	
+	// Force is proportional to impact speed
+	// Higher velocities result in higher forces
+	return impactSpeed * 100.0f; // Scale factor for game feel
+}
+
+// Apply impulse response for realistic bounce behavior
+void ofApp::applyImpulseResponse() {
+	if (collisionNormal.length() == 0) {
+		return;
+	}
+	
+	// Calculate reflection of velocity about the collision normal
+	// with a coefficient of restitution (bounciness)
+	float restitution = 0.3f; // 0 = no bounce, 1 = perfect bounce
+	
+	// Decompose velocity into normal and tangent components
+	float normalComponent = landerVelocity.dot(collisionNormal);
+	ofVec3f normalVelocity = collisionNormal * normalComponent;
+	ofVec3f tangentVelocity = landerVelocity - normalVelocity;
+	
+	// Apply impulse: reverse and dampen normal component, keep tangent
+	ofVec3f newVelocity = tangentVelocity - normalVelocity * restitution;
+	
+	// Apply the impulse by updating position
+	ofVec3f impulsePos = lander.getPosition() + newVelocity * 0.5f;
+	lander.setPosition(impulsePos.x, impulsePos.y, impulsePos.z);
+	
+	cout << "Impulse applied. Force: " << collisionForce << " Normal: " 
+		 << collisionNormal << endl;
+}
+
 
 //  intersect the mouse ray with the plane normal to the camera
 //  return intersection point.   (package code above into function)

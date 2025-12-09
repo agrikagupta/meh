@@ -89,6 +89,15 @@ public:
 	bool bInCollision;
 	int collisionBoxCount;
 	ofVec3f getAverageNormalFromCollision();
+	
+	// Improved collision detection
+	ofVec3f landerVelocity;
+	ofVec3f lastLanderPosition;
+	float collisionForce;
+	float crashThreshold;
+	bool bCrashed;
+	void applyImpulseResponse();
+	float calculateCollisionForce();
 
 	// Feature 6: Timing Information
 	bool bTimingInfo;
