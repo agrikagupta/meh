@@ -43,6 +43,11 @@ void ofApp::setup() {
 	bTimingInfo = false;
 	lastTreeBuildTime = 0;
 	lastRaySearchTime = 0;
+	
+	// Initialize altitude smoothing
+	smoothedAltitude = 0.0f;
+	altitudeSmoothingFactor = 0.2f; // Lower = more smoothing
+	
 	//	ofSetWindowShape(1024, 768);
 	cam.setDistance(20);
 	cam.setNearClip(.1);
@@ -190,7 +195,17 @@ void ofApp::update() {
 			}
 		}
 	}
-	landerAltitude=computeAltitude();
+	
+	// Compute altitude with smoothing to reduce jitter
+	float rawAltitude = computeAltitude();
+	if (hasAltitudeHit) {
+		// Apply exponential smoothing
+		smoothedAltitude = smoothedAltitude * (1.0f - altitudeSmoothingFactor) + rawAltitude * altitudeSmoothingFactor;
+		landerAltitude = smoothedAltitude;
+	} else {
+		landerAltitude = rawAltitude;
+		smoothedAltitude = rawAltitude;
+	}
 }
 
 
@@ -440,6 +455,17 @@ void ofApp::draw() {
 		ofDrawBitmapStringHighlight("Altitude: N/A (Off terrain)",
 									20, yPos);
 	}
+	
+	// Show help text at bottom
+	yPos = ofGetHeight() - 60;
+	ofSetColor(200);
+	if (bCrashed) {
+		ofDrawBitmapStringHighlight("Press 'R' to reset lander", 20, yPos);
+	} else {
+		ofDrawBitmapStringHighlight("Collision Detection Active | Crash threshold: " + ofToString(crashThreshold, 1), 20, yPos);
+		yPos += 15;
+		ofDrawBitmapStringHighlight("Press 'K' to enable collision resolution | Press 'R' to reset", 20, yPos);
+	}
 
 }
 
@@ -505,6 +531,10 @@ void ofApp::keyPressed(int key) {
 		break;
 	case 'r':
 		cam.reset();
+		break;
+	case 'R':
+		// Reset lander after crash
+		resetLander();
 		break;
 	case 's':
 		savePicture();
@@ -883,6 +913,28 @@ void ofApp::applyImpulseResponse() {
 	
 	cout << "Impulse applied. Force: " << collisionForce << " Normal: " 
 		 << collisionNormal << endl;
+}
+
+// Reset lander to starting position and clear crash state
+void ofApp::resetLander() {
+	if (!bLanderLoaded) {
+		return;
+	}
+	
+	// Reset position to origin
+	lander.setPosition(0, 10, 0); // Start at a safe height
+	
+	// Reset collision state
+	bCrashed = false;
+	bInCollision = false;
+	bCollisionResolution = false;
+	collisionForce = 0.0f;
+	landerVelocity = ofVec3f(0, 0, 0);
+	lastLanderPosition = lander.getPosition();
+	lastValidPosition = lander.getPosition();
+	colBoxList.clear();
+	
+	cout << "Lander reset to starting position" << endl;
 }
 
 
